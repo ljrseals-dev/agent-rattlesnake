@@ -1,0 +1,940 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Debug Telemetry & Correction Workbench</title>
+
+<!-- ============================================================
+     TEMPLATES + STYLES  (this <style> block)
+     ============================================================ -->
+<style>
+:root{
+  --bg:#0e1116; --panel:#161b22; --border:#2a313a; --fg:#d6deeb;
+  --muted:#8b949e; --red:#f85149; --orange:#d29922; --green:#3fb950;
+  --blue:#58a6ff; --purple:#bc8cff;
+}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+     background:var(--bg);color:var(--fg)}
+header{padding:10px 16px;border-bottom:1px solid var(--border);
+       display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h1{font-size:14px;margin:0;letter-spacing:.3px}
+.tag{font-size:11px;padding:2px 7px;border-radius:4px;background:#1f2933;color:var(--muted)}
+.tag b{color:var(--fg)}
+
+/* --- WYSIWYG three-pane workbench --- */
+main{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:1px;
+     background:var(--border);min-height:62vh}
+.pane{background:var(--panel);display:flex;flex-direction:column;min-height:0}
+.pane-head{padding:7px 10px;border-bottom:1px solid var(--border);
+           display:flex;gap:8px;align-items:center;font-size:11.5px;
+           color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.pane-head .spacer{flex:1}
+textarea#editor{flex:1;width:100%;border:0;background:transparent;color:var(--fg);
+                font:inherit;padding:10px;resize:none;outline:none;min-height:360px;
+                tab-size:2;white-space:pre}
+#log{flex:1;overflow:auto;padding:6px 8px;font-size:11.5px;max-height:360px;
+     min-height:200px}
+.log-row{display:flex;gap:6px;padding:1px 0;white-space:pre-wrap;word-break:break-word}
+.log-row .ts{color:#5c6773}
+.log-row .lvl{font-weight:700;min-width:42px}
+.level-info  .lvl{color:var(--blue)}
+.level-warn  .lvl{color:var(--orange)}
+.level-error .lvl{color:var(--red)}
+.level-ok    .lvl{color:var(--green)}
+.log-row .det{color:var(--muted)}
+#findings{flex:1;overflow:auto;padding:8px;max-height:360px}
+.finding{border:1px solid var(--border);border-radius:6px;padding:8px;
+         margin-bottom:8px;background:#0f141a}
+.finding.critical{border-left:3px solid var(--red)}
+.finding.high{border-left:3px solid var(--orange)}
+.finding.medium{border-left:3px solid var(--blue)}
+.finding.low{border-left:3px solid var(--muted)}
+.finding .fhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.badge{font-size:10px;padding:1px 5px;border-radius:3px;text-transform:uppercase;
+       letter-spacing:.4px}
+.badge.hallucination{background:#3d1f2b;color:#ff7b9c}
+.badge.sabotage{background:#3d2f1f;color:#ffb86c}
+.badge.incoherence{background:#1f2f3d;color:#7cc4ff}
+.badge.sev{background:#1f2933;color:var(--muted)}
+.finding .msg{font-weight:600;margin-bottom:3px;font-size:12.5px}
+.finding .ev{font-size:11px;color:var(--muted);white-space:pre-wrap;
+             background:#0a0e13;padding:4px 6px;border-radius:4px;
+             overflow:auto;max-height:80px}
+.finding .acts{margin-top:6px;display:flex;gap:6px}
+button{background:#21262d;color:var(--fg);border:1px solid var(--border);
+       border-radius:5px;padding:4px 9px;font:inherit;font-size:11.5px;cursor:pointer}
+button:hover{background:#2d333b}
+button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+button.primary:hover{background:#2f7ff0}
+button:disabled{opacity:.4;cursor:not-allowed}
+
+/* --- prompt pane --- */
+.prompt-pane{background:var(--panel);border-top:1px solid var(--border)}
+#prompt-out{width:100%;min-height:210px;background:#0a0e13;color:var(--fg);
+            border:0;font:inherit;font-size:12px;padding:10px;resize:vertical;
+            outline:none;white-space:pre}
+
+/* --- philosophy tab --- */
+.tabs{display:flex;gap:2px;padding:8px 16px 0;background:var(--bg)}
+.tab{padding:6px 12px;border:1px solid var(--border);border-bottom:0;
+     border-radius:6px 6px 0 0;background:#0f141a;color:var(--muted);cursor:pointer}
+.tab.active{background:var(--panel);color:var(--fg)}
+.tab-body{display:none;padding:18px 22px;background:var(--panel);
+          border-top:1px solid var(--border)}
+.tab-body.active{display:block}
+.philo{max-width:920px;font-family:system-ui,-apple-system,sans-serif;
+       font-size:14px;line-height:1.65}
+.philo h2{font-size:15px;margin:24px 0 8px;color:var(--blue)}
+.philo h3{font-size:13px;margin:16px 0 6px;color:var(--fg)}
+.philo code{background:#0a0e13;padding:1px 5px;border-radius:3px;font-size:12.5px}
+.philo ul{padding-left:20px}
+.philo li{margin:4px 0}
+.hint{color:var(--muted);font-size:11.5px}
+</style>
+</head>
+<body>
+
+<!-- ============================================================
+     TEMPLATES + SHELL  (this <header> + <main> + tabs)
+     ============================================================ -->
+<header>
+  <h1>AGENT DEBUG · TELEMETRY &amp; CORRECTION WORKBENCH</h1>
+  <span class="tag">iter <b id="iter">0</b></span>
+  <span class="tag">findings <b id="counts">—</b></span>
+  <span class="spacer" style="flex:1"></span>
+  <button id="btn-sample">Load sample</button>
+  <button id="btn-run" class="primary">Run pipeline</button>
+</header>
+
+<div class="tabs">
+  <div class="tab active" data-tab="work">Workbench</div>
+  <div class="tab" data-tab="philo">Debugging philosophy</div>
+  <div class="tab" data-tab="where">Where things live</div>
+</div>
+
+<!-- ---------- WORKBENCH TAB ---------- -->
+<div class="tab-body active" id="tab-work">
+
+  <main>
+    <!-- PANE 1: source template under repair -->
+    <section class="pane">
+      <div class="pane-head">
+        <span>Source</span>
+        <span class="spacer"></span>
+        <span class="hint" id="file-label">main.js</span>
+      </div>
+      <textarea id="editor" spellcheck="false" placeholder="Paste code here…"></textarea>
+    </section>
+
+    <!-- PANE 2: telemetry server (browser-side log stream) -->
+    <section class="pane">
+      <div class="pane-head">
+        <span>Telemetry</span>
+        <span class="spacer"></span>
+        <button id="btn-clear-log">Clear</button>
+        <button id="btn-export-log">Export</button>
+      </div>
+      <div id="log"></div>
+    </section>
+
+    <!-- PANE 3: findings + correction manifest -->
+    <section class="pane">
+      <div class="pane-head">
+        <span>Findings / Correction manifest</span>
+        <span class="spacer"></span>
+        <button id="btn-rerun">Re-analyze</button>
+      </div>
+      <div id="findings"></div>
+    </section>
+  </main>
+
+  <!-- MASTER PROMPT GENERATOR -->
+  <section class="prompt-pane">
+    <div class="pane-head">
+      <span>Master correction prompt</span>
+      <span class="spacer"></span>
+      <button id="btn-gen-prompt" class="primary">Generate</button>
+      <button id="btn-copy-prompt">Copy</button>
+    </div>
+    <textarea id="prompt-out" spellcheck="false"
+      placeholder="Click Generate to build the agent prompt from the current manifest…"></textarea>
+  </section>
+</div>
+
+<!-- ---------- PHILOSOPHY TAB ---------- -->
+<div class="tab-body" id="tab-philo">
+  <div class="philo">
+    <h2>The debugging philosophy in plain terms</h2>
+    <p>An agent that writes code can fail in three different ways. Treat each one as a
+       separate signal, not as "the code is broken":</p>
+    <ul>
+      <li><b>Hallucination</b> — the code <i>claims</i> something exists that does not.
+          It imports a file that isn't there, calls a function nobody defined, or uses an
+          API from a library that was never installed. <i>Detection:</i> resolve every
+          import against the project manifest; every call against a symbol table built
+          from the same file. Anything unresolved is a hallucination.</li>
+      <li><b>State sabotage</b> — the code <i>works</i> but quietly damages shared state.
+          It writes to <code>window</code>, <code>globalThis</code>, <code>localStorage</code>,
+          or a global object without permission; it starts a timer and never stops it.
+          <i>Detection:</i> an allow-list of legal side effects. Anything outside it is
+          flagged with the exact line.</li>
+      <li><b>Incoherence</b> — the code contradicts itself. Unbalanced brackets, duplicate
+          top-level declarations, dead imports, unreachable branches. The code may
+          "look fine" but it cannot be trusted as a unit. <i>Detection:</i> structural
+          checks on a string-and-comment-stripped copy of the source, so line numbers
+          still map back to the original.</li>
+    </ul>
+
+    <h2>The loop</h2>
+    <p><b>Observe → Assert → Diff → Verify → Commit → Re-log.</b> Every finding carries
+       a line number and a quoted evidence line. No finding without evidence; no patch
+       without a finding. After each patch the analyzer re-runs and the new counts are
+       logged. If a finding survives three iterations, escalate instead of retrying
+       blindly. If a fix needs a symbol the manifest doesn't contain, ask for evidence
+       instead of inventing it.</p>
+
+    <h2>Why this makes the agent more economical</h2>
+    <p>Blind retries are the expensive part of agentic coding. A manifest that says
+       "line 7 calls an undefined function, here is the line" turns a 30-turn guessing
+       loop into a 1-turn targeted patch. The master prompt enforces one finding →
+       one minimal diff, which keeps the context window small and the diff reviewable.
+       Professional-quality output is the by-product of that discipline, and it is what
+       makes the agent profitable rather than merely busy.</p>
+
+    <h2>What is heuristic here</h2>
+    <p>The undefined-symbol check is conservative and will occasionally flag a
+       dynamically-created name. The bracket checker skips string and comment content.
+       Duplicate detection uses a top-level indentation heuristic. These are
+       <i>reference detectors</i>; in production you would swap them for a real parser
+       (TypeScript compiler API, Acorn, or tree-sitter) and keep the same finding
+       schema, telemetry bus, and master prompt.</p>
+  </div>
+</div>
+
+<!-- ---------- WHERE THINGS LIVE TAB ---------- -->
+<div class="tab-body" id="tab-where">
+  <div class="philo">
+    <h2>Where templates, styles and scripts live in this file</h2>
+    <ul>
+      <li><b>Templates</b> — the <code>&lt;header&gt;</code>, <code>&lt;main&gt;</code>
+          three-pane grid, the <code>&lt;section class="prompt-pane"&gt;</code>, and the
+          tab bodies. Each pane is a plain DOM region; no framework.</li>
+      <li><b>Styles</b> — everything inside the single <code>&lt;style&gt;</code> block
+          at the top. The <code>:root</code> variables are the theme; the
+          <code>.finding</code> rules are the correction-manifest cards.</li>
+      <li><b>Scripts</b> — the single <code>&lt;script&gt;</code> block at the bottom,
+          split into five named regions:
+          <ol>
+            <li><code>Telemetry</code> — the logging server (ring buffer, levels,
+                export, subscribe).</li>
+            <li><code>strip()</code> + <code>makeLocator()</code> — the lexical helpers
+                that keep line numbers honest.</li>
+            <li><code>analyze()</code> — the detector engine: brackets, imports,
+                undefined calls, duplicates, sabotage patterns, timer leaks.</li>
+            <li><code>applyFix()</code> — the correction applicator (only safe,
+                mechanical fixes are auto-applied).</li>
+            <li><code>buildMasterPrompt()</code> — the prompt generator that turns the
+                current manifest into a restartable correction prompt.</li>
+          </ol>
+      </li>
+      <li><b>Wiring</b> — the <code>runPipeline()</code> function ties the editor value,
+          the analyzer, the findings renderer, and the telemetry log together.</li>
+    </ul>
+    <p class="hint">Everything is offline, dependency-free, and runs from a single
+       <code>.html</code> file. Open it in any browser.</p>
+  </div>
+</div>
+
+<!-- ============================================================
+     SCRIPTS  (this <script> block)
+     ============================================================ -->
+<script>
+/* ------------------------------------------------------------------
+   REGION 1 — TELEMETRY SERVER (browser-side ring buffer + log bus)
+   ------------------------------------------------------------------ */
+const Telemetry = (() => {
+  const MAX = 5000;
+  const buffer = [];
+  let seq = 0;
+  const listeners = new Set();
+
+  function emit(rec){
+    buffer.push(rec);
+    if (buffer.length > MAX) buffer.shift();
+    for (const fn of listeners) fn(rec);
+  }
+  function log(level, event, data = {}){
+    const rec = { seq: ++seq, ts: new Date().toISOString(), level, event, ...data };
+    emit(rec);
+    return rec;
+  }
+  function subscribe(fn){ listeners.add(fn); return () => listeners.delete(fn); }
+  function exportAll(){ return JSON.stringify(buffer, null, 2); }
+  function clear(){ buffer.length = 0; }
+  return { log, subscribe, exportAll, clear, get buffer(){ return buffer; } };
+})();
+
+/* ------------------------------------------------------------------
+   REGION 2 — LEXICAL HELPERS
+   strip() preserves length so stripped indices == original indices.
+   makeLocator() converts an index to {line, col}.
+   ------------------------------------------------------------------ */
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function escapeRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+function strip(src){
+  let out = '', i = 0;
+  const n = src.length;
+  while (i < n){
+    const c = src[i];
+    if (c === '/' && src[i+1] === '/'){
+      while (i < n && src[i] !== '\n'){ out += ' '; i++; }
+      continue;
+    }
+    if (c === '/' && src[i+1] === '*'){
+      out += '  '; i += 2;
+      while (i < n && !(src[i] === '*' && src[i+1] === '/')){
+        out += src[i] === '\n' ? '\n' : ' '; i++;
+      }
+      if (i < n){ out += '  '; i += 2; }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`'){
+      const q = c; out += ' '; i++;
+      while (i < n && src[i] !== q){
+        if (src[i] === '\\'){ out += '  '; i += 2; }
+        else { out += src[i] === '\n' ? '\n' : ' '; i++; }
+      }
+      if (i < n){ out += ' '; i++; }
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
+function makeLocator(src){
+  const lines = [];
+  let start = 0;
+  for (let i = 0; i < src.length; i++){
+    if (src[i] === '\n'){ lines.push({ start, end: i }); start = i + 1; }
+  }
+  lines.push({ start, end: src.length });
+  return function(index){
+    let lo = 0, hi = lines.length - 1;
+    while (lo < hi){
+      const mid = (lo + hi + 1) >> 1;
+      if (lines[mid].start <= index) lo = mid; else hi = mid - 1;
+    }
+    return { line: lo + 1, col: index - lines[lo].start + 1 };
+  };
+}
+
+function lineSnippet(src, line){
+  const lines = src.split('\n');
+  return (lines[line - 1] || '').trim();
+}
+
+/* ------------------------------------------------------------------
+   REGION 3 — DETECTOR ENGINE
+   ------------------------------------------------------------------ */
+const KEYWORDS = new Set(['if','else','for','while','do','switch','case','break',
+  'continue','return','function','class','extends','new','this','super','try',
+  'catch','finally','throw','typeof','instanceof','void','delete','in','of',
+  'var','let','const','import','export','from','default','async','await','yield',
+  'static','get','set','true','false','null','undefined','NaN','Infinity',
+  'arguments','eval']);
+
+const BUILTINS = new Set(['console','Math','JSON','Object','Array','String',
+  'Number','Boolean','Date','RegExp','Error','Promise','Map','Set','WeakMap',
+  'WeakSet','Symbol','parseInt','parseFloat','isNaN','isFinite','encodeURI',
+  'decodeURI','encodeURIComponent','decodeURIComponent','setTimeout','setInterval',
+  'clearTimeout','clearInterval','requestAnimationFrame','cancelAnimationFrame',
+  'fetch','alert','confirm','prompt','window','document','globalThis',
+  'localStorage','sessionStorage','navigator','location','history','performance',
+  'queueMicrotask','structuredClone','URL','URLSearchParams','Blob','File',
+  'FileReader','FormData','Headers','Request','Response','AbortController',
+  'CustomEvent','Event','EventTarget','HTMLElement','Element','Node','NodeList',
+  'DOMParser','MutationObserver','ResizeObserver','IntersectionObserver',
+  'isNaN','isFinite','Symbol','BigInt','Proxy','Reflect']);
+
+let findingSeq = 0;
+
+function mk(category, severity, loc, message, evidence, extra = {}){
+  return {
+    id: `${category[0].toUpperCase()}${++findingSeq}`,
+    category, severity,
+    line: loc.line, col: loc.col,
+    message, evidence, ...extra
+  };
+}
+
+function checkBrackets(stripped){
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const closers = new Set([')', ']', '}']);
+  const stack = [];
+  const issues = [];
+  for (let i = 0; i < stripped.length; i++){
+    const c = stripped[i];
+    if (pairs[c]) stack.push({ c, i });
+    else if (closers.has(c)){
+      const top = stack.pop();
+      if (!top) issues.push({ type: 'unmatched-close', index: i, char: c });
+      else if (pairs[top.c] !== c)
+        issues.push({ type: 'mismatch', open: top, index: i, char: c });
+    }
+  }
+  while (stack.length) issues.push({ type: 'unclosed', open: stack.pop() });
+  return issues;
+}
+
+function collectDeclList(stripped){
+  const list = [];
+  const patterns = [
+    [/\bfunction\s+([A-Za-z_$][\w$]*)/g, 'function'],
+    [/\bclass\s+([A-Za-z_$][\w$]*)/g, 'class'],
+    [/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g, 'variable']
+  ];
+  for (const [re, kind] of patterns){
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(stripped)))
+      list.push({ name: m[1], index: m.index, kind });
+  }
+  return list;
+}
+
+function collectParams(stripped){
+  const params = new Set();
+  let m;
+  const reFn = /\bfunction\s*[\w$]*\s*\(([^)]*)\)/g;
+  while ((m = reFn.exec(stripped))){
+    m[1].split(',').forEach(p => {
+      const n = p.trim().split(/\s*=\s*/)[0].trim().replace(/^\.\.\./, '');
+      if (n) params.add(n);
+    });
+  }
+  const reArrow = /\(([^)]*)\)\s*=>/g;
+  while ((m = reArrow.exec(stripped))){
+    m[1].split(',').forEach(p => {
+      const n = p.trim().split(/\s*=\s*/)[0].trim().replace(/^\.\.\./, '');
+      if (n) params.add(n);
+    });
+  }
+  const reCatch = /\bcatch\s*\(\s*([A-Za-z_$][\w$]*)/g;
+  while ((m = reCatch.exec(stripped))) params.add(m[1]);
+  return params;
+}
+
+function collectCalls(stripped){
+  const calls = [];
+  const re = /(^|[^\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = re.exec(stripped))){
+    const name = m[2];
+    const idx = m.index + m[1].length;
+    const before = stripped.slice(Math.max(0, idx - 20), idx);
+    if (/\bfunction\s*$/.test(before)) continue;   // declaration, not a call
+    calls.push({ name, index: idx });
+  }
+  return calls;
+}
+
+function collectImports(src){
+  const out = [];
+  let m;
+  const re = /import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g;
+  while ((m = re.exec(src))){
+    const spec = m[1].trim();
+    const bindings = [];
+    const def = spec.match(/^([A-Za-z_$][\w$]*)/);
+    if (def) bindings.push(def[1]);
+    const named = spec.match(/\{([^}]*)\}/);
+    if (named){
+      named[1].split(',').forEach(part => {
+        const p = part.trim();
+        if (!p) return;
+        const asMatch = p.split(/\s+as\s+/);
+        bindings.push((asMatch[1] || asMatch[0]).trim());
+      });
+    }
+    const ns = spec.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
+    if (ns) bindings.push(ns[1]);
+    out.push({ path: m[2], bindings, index: m.index });
+  }
+  const re2 = /import\s+['"]([^'"]+)['"]/g;
+  while ((m = re2.exec(src)))
+    out.push({ path: m[1], bindings: [], index: m.index });
+  return out;
+}
+
+function isResolved(path, allow){
+  if (!/^\.\.?\//.test(path)) return true;     // bare specifier → assume package
+  const base = path.replace(/^\.\.?\//, '').split('/').pop();
+  return allow.includes(base) || allow.includes(path.replace(/^\.\.?\//, ''));
+}
+
+function isTopLevel(stripped, index){
+  let i = index - 1;
+  while (i >= 0 && stripped[i] !== '\n'){
+    if (!/\s/.test(stripped[i])) return false;
+    i--;
+  }
+  return true;
+}
+
+const SABOTAGE_PATTERNS = [
+  { re: /\bwindow\s*\.\s*[A-Za-z_$][\w$]*\s*=(?!=)/g, sev:'high',
+    label:'direct write to window.<prop>' },
+  { re: /\bglobalThis\s*\.\s*[A-Za-z_$][\w$]*\s*=(?!=)/g, sev:'high',
+    label:'direct write to globalThis.<prop>' },
+  { re: /\bwindow\s*\[/g, sev:'high', label:'dynamic window[...] access' },
+  { re: /\blocalStorage\s*\.\s*setItem/g, sev:'medium',
+    label:'localStorage write (persistent side effect)' },
+  { re: /\bsessionStorage\s*\.\s*setItem/g, sev:'medium',
+    label:'sessionStorage write' },
+  { re: /\bdocument\s*\.\s*cookie\s*=(?!=)/g, sev:'medium',
+    label:'document.cookie write' }
+];
+
+function analyze(src, opts){
+  const allow = opts.projectFiles;
+  const findings = [];
+  const stripped = strip(src);
+  const locate = makeLocator(src);
+  const declList = collectDeclList(stripped);
+  const declared = new Set(declList.map(d => d.name));
+  const params = collectParams(stripped);
+  const imports = collectImports(src);
+  const importBindings = new Set();
+  imports.forEach(im => im.bindings.forEach(b => importBindings.add(b)));
+
+  /* --- 1. Brackets: incoherence --- */
+  for (const bi of checkBrackets(stripped)){
+    if (bi.type === 'unmatched-close'){
+      const loc = locate(bi.index);
+      findings.push(mk('incoherence', 'high', loc,
+        `Unmatched closing "${bi.char}"`,
+        lineSnippet(src, loc.line),
+        { fix: 'remove-char', index: bi.index }));
+    } else if (bi.type === 'mismatch'){
+      const loc = locate(bi.open.index);
+      findings.push(mk('incoherence', 'high', loc,
+        `Mismatched bracket: "${bi.open.c}" opened, "${bi.char}" closed`,
+        lineSnippet(src, loc.line),
+        { fix: 'manual' }));
+    } else if (bi.type === 'unclosed'){
+      const loc = locate(bi.open.index);
+      findings.push(mk('incoherence', 'high', loc,
+        `Unclosed "${bi.open.c}"`,
+        lineSnippet(src, loc.line),
+        { fix: 'append-closers', index: bi.open.index, char: bi.open.c }));
+    }
+  }
+
+  /* --- 2. Imports: hallucination (unresolved) or incoherence (dead) --- */
+  for (const im of imports){
+    if (!isResolved(im.path, allow)){
+      const loc = locate(im.index);
+      findings.push(mk('hallucination', 'high', loc,
+        `Import "${im.path}" does not resolve to a file in the project manifest`,
+        lineSnippet(src, loc.line),
+        { fix: 'manual' }));
+    } else {
+      for (const b of im.bindings){
+        const count = (stripped.match(
+          new RegExp(`\\b${escapeRe(b)}\\b`, 'g')) || []).length;
+        if (count <= 1){
+          const loc = locate(im.index);
+          findings.push(mk('incoherence', 'low', loc,
+            `Imported binding "${b}" is never used`,
+            lineSnippet(src, loc.line),
+            { fix: 'remove-line', line: loc.line }));
+        }
+      }
+    }
+  }
+
+  /* --- 3. Undefined calls: hallucination --- */
+  const seen = new Set();
+  for (const c of collectCalls(stripped)){
+    if (declared.has(c.name) || params.has(c.name) ||
+        KEYWORDS.has(c.name) || BUILTINS.has(c.name) ||
+        importBindings.has(c.name)) continue;
+    const loc = locate(c.index);
+    const key = `${c.name}@${loc.line}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push(mk('hallucination', 'high', loc,
+      `Call to undefined symbol "${c.name}"`,
+      lineSnippet(src, loc.line),
+      { fix: 'manual' }));
+  }
+
+  /* --- 4. Duplicate top-level declarations: incoherence --- */
+  const byName = new Map();
+  for (const d of declList){
+    if (!byName.has(d.name)) byName.set(d.name, []);
+    byName.get(d.name).push(d);
+  }
+  for (const [name, list] of byName){
+    if (list.length < 2) continue;
+    const top = list.filter(d => isTopLevel(stripped, d.index));
+    if (top.length >= 2){
+      const loc = locate(top[1].index);
+      findings.push(mk('incoherence', 'critical', loc,
+        `Duplicate top-level declaration "${name}" (${top.length}×)`,
+        lineSnippet(src, loc.line),
+        { fix: 'manual' }));
+    }
+  }
+
+  /* --- 5. State sabotage --- */
+  for (const sp of SABOTAGE_PATTERNS){
+    sp.re.lastIndex = 0;
+    let m;
+    while ((m = sp.re.exec(stripped))){
+      const loc = locate(m.index);
+      findings.push(mk('sabotage', sp.sev, loc,
+        `State sabotage: ${sp.label}`,
+        lineSnippet(src, loc.line),
+        { fix: 'manual' }));
+    }
+  }
+  if (/\bsetInterval\s*\(/.test(stripped) && !/\bclearInterval\s*\(/.test(stripped)){
+    const idx = stripped.search(/\bsetInterval\s*\(/);
+    const loc = locate(idx);
+    findings.push(mk('sabotage', 'medium', loc,
+      'setInterval without a matching clearInterval (timer leak)',
+      lineSnippet(src, loc.line),
+      { fix: 'manual' }));
+  }
+
+  /* --- 6. Dedupe + sort by severity then line --- */
+  const dedup = [];
+  const seenF = new Set();
+  for (const f of findings){
+    const k = `${f.category}|${f.severity}|${f.line}|${f.message}`;
+    if (seenF.has(k)) continue;
+    seenF.add(k);
+    dedup.push(f);
+  }
+  const order = { critical: 0, high: 1, medium: 2, low: 3 };
+  dedup.sort((a, b) => order[a.severity] - order[b.severity] || a.line - b.line);
+  return dedup;
+}
+
+/* ------------------------------------------------------------------
+   REGION 4 — CORRECTION APPLICATOR
+   Only mechanical, reversible fixes are auto-applied.
+   ------------------------------------------------------------------ */
+function applyFix(finding, src){
+  if (!finding.fix) return null;
+
+  if (finding.fix === 'remove-line'){
+    const lines = src.split('\n');
+    lines.splice(finding.line - 1, 1);
+    return lines.join('\n');
+  }
+  if (finding.fix === 'remove-char'){
+    return src.slice(0, finding.index) + src.slice(finding.index + 1);
+  }
+  if (finding.fix === 'append-closers'){
+    const map = { '(': ')', '[': ']', '{': '}' };
+    return src + map[finding.char];
+  }
+  return null;   // manual fix required
+}
+
+/* ------------------------------------------------------------------
+   REGION 5 — MASTER PROMPT GENERATOR
+   Turns the current manifest into a restartable correction prompt.
+   ------------------------------------------------------------------ */
+function buildMasterPrompt(findings, src, iteration){
+  const manifest = findings.length
+    ? findings.map(f =>
+`- id: ${f.id}
+  category: ${f.category}
+  severity: ${f.severity}
+  location: line ${f.line}, col ${f.col}
+  message: ${f.message}
+  evidence: ${f.evidence}`).join('\n')
+    : '- (no findings — code passes all current checks)';
+
+  const c = { critical:0, high:0, medium:0, low:0 };
+  findings.forEach(f => c[f.severity]++);
+
+  return `# MASTER CORRECTION PROMPT — AGENT-DEBUGGER-0
+# version 1.0 · deterministic · evidence-bound
+
+## ROLE
+You are AGENT-DEBUGGER-0. You repair code using ONLY evidence in the
+telemetry manifest below. You do not invent files, APIs, symbols, or
+behavior. If evidence is missing, you ask for it instead of guessing.
+
+## LAWS
+L1  Observe before edit. No patch without a finding id and a line number.
+L2  One finding → one minimal diff. Never touch unrelated lines.
+L3  Never write to window / globalThis / localStorage / sessionStorage
+    unless the finding that authorizes the write is quoted in your output.
+L4  Never delete a declaration unless the manifest proves it is unused.
+L5  After every patch, re-run the analyzer and report the new counts.
+L6  If the same finding id survives 3 iterations, emit
+    \`ESCALATE: <id> reason=<short>\` and stop.
+L7  If a patch needs a symbol the manifest does not contain, emit
+    \`NEED_EVIDENCE: <symbol>\` and stop.
+L8  Output must be machine-parseable: one block per finding, fields in
+    fixed order, no prose outside the blocks.
+
+## PIPELINE (per finding, severity order: critical → high → medium → low)
+REPRODUCE  quote the exact line + evidence from the manifest
+CLASSIFY   hallucination | sabotage | incoherence
+PATCH      unified diff, ±3 lines context, one hunk
+VERIFY     name the exact analyzer check that must now pass
+COMMIT     \`fix(<category>): <finding-id> — <≤60 char summary>\`
+
+## MANIFEST (${findings.length} findings)
+${manifest}
+
+## SOURCE UNDER REPAIR
+\`\`\`js
+${src}
+\`\`\`
+
+## ITERATION
+iteration: ${iteration} / 3
+
+## OUTPUT FORMAT
+### FINDING <id>
+REPRODUCE: <line>: <evidence>
+CLASSIFY: <category> (<severity>)
+PATCH:
+\`\`\`diff
+...
+\`\`\`
+VERIFY: <check>
+COMMIT: fix(<category>): <id> — <summary>
+
+### TELEMETRY SUMMARY
+critical=${c.critical} high=${c.high} medium=${c.medium} low=${c.low} · iteration=${iteration}`;
+}
+
+/* ------------------------------------------------------------------
+   WIRING — UI, pipeline orchestration, log rendering
+   ------------------------------------------------------------------ */
+const editor    = document.getElementById('editor');
+const logEl     = document.getElementById('log');
+const findingsEl= document.getElementById('findings');
+const promptOut = document.getElementById('prompt-out');
+const countsEl  = document.getElementById('counts');
+const iterEl    = document.getElementById('iter');
+
+let currentFindings = [];
+let iteration = 0;
+
+/* telemetry → DOM log stream */
+Telemetry.subscribe(rec => {
+  const row = document.createElement('div');
+  row.className = `log-row level-${rec.level}`;
+  row.innerHTML =
+    `<span class="ts">${rec.ts.slice(11, 23)}</span>` +
+    `<span class="lvl">${rec.level.toUpperCase()}</span>` +
+    `<span class="ev">${esc(rec.event)}</span>` +
+    (rec.detail ? `<span class="det">${esc(rec.detail)}</span>` : '');
+  logEl.appendChild(row);
+  logEl.scrollTop = logEl.scrollHeight;
+});
+
+function getAllowlist(){
+  // project manifest: the files that legally exist in this project
+  return ['main.js', 'state.js', 'config.js', 'utils.js'];
+}
+
+function logSummary(findings, ms){
+  const c = { critical:0, high:0, medium:0, low:0 };
+  findings.forEach(f => c[f.severity]++);
+  Telemetry.log('info', 'analysis.complete', {
+    detail: `critical=${c.critical} high=${c.high} medium=${c.medium} low=${c.low} in ${ms}ms`
+  });
+  countsEl.textContent = `C:${c.critical} H:${c.high} M:${c.medium} L:${c.low}`;
+}
+
+function runPipeline(){
+  const src = editor.value;
+  iteration++;
+  iterEl.textContent = String(iteration);
+  findingSeq = 0;
+
+  Telemetry.log('info', 'pipeline.start', {
+    detail: `iteration=${iteration} bytes=${src.length}`
+  });
+
+  const t0 = performance.now();
+  const findings = analyze(src, { projectFiles: getAllowlist() });
+  const ms = (performance.now() - t0).toFixed(2);
+
+  currentFindings = findings;
+  renderFindings(findings);
+  logSummary(findings, ms);
+
+  if (!findings.length){
+    Telemetry.log('ok', 'pipeline.clean', { detail: 'zero findings' });
+  } else if (iteration >= 3){
+    Telemetry.log('warn', 'pipeline.escalate', {
+      detail: `iteration limit reached with ${findings.length} findings`
+    });
+  }
+  return findings;
+}
+
+function renderFindings(findings){
+  findingsEl.innerHTML = '';
+  if (!findings.length){
+    findingsEl.innerHTML =
+      '<div style="color:var(--green);padding:10px">✓ No findings. ' +
+      'Code passes all current checks.</div>';
+    return;
+  }
+  for (const f of findings){
+    const div = document.createElement('div');
+    div.className = `finding ${f.severity}`;
+    div.innerHTML = `
+      <div class="fhead">
+        <span class="badge ${f.category}">${f.category}</span>
+        <span class="badge sev">${f.severity}</span>
+        <span style="color:var(--muted);font-size:11px">
+          ${f.id} · L${f.line}:${f.col}
+        </span>
+      </div>
+      <div class="msg">${esc(f.message)}</div>
+      <div class="ev">${esc(f.evidence)}</div>
+      <div class="acts"></div>`;
+
+    const acts = div.querySelector('.acts');
+    const canApply = ['remove-line', 'remove-char', 'append-closers']
+      .includes(f.fix);
+
+    if (canApply){
+      const b = document.createElement('button');
+      b.className = 'primary';
+      b.textContent = 'Apply fix';
+      b.onclick = () => {
+        const next = applyFix(f, editor.value);
+        if (next == null){
+          Telemetry.log('warn', 'fix.unsupported', { detail: f.id });
+          return;
+        }
+        editor.value = next;
+        Telemetry.log('ok', 'fix.applied', { detail: `${f.id} ${f.fix}` });
+        runPipeline();
+      };
+      acts.appendChild(b);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.textContent = 'Copy finding';
+    copyBtn.onclick = () => {
+      const text = `[${f.id}] ${f.severity}/${f.category} L${f.line}:${f.col}\n` +
+                   `${f.message}\n${f.evidence}`;
+      try { navigator.clipboard.writeText(text); } catch(e){}
+      Telemetry.log('info', 'finding.copied', { detail: f.id });
+    };
+    acts.appendChild(copyBtn);
+    findingsEl.appendChild(div);
+  }
+}
+
+/* --- button wiring --- */
+document.getElementById('btn-run').onclick = () => runPipeline();
+
+document.getElementById('btn-rerun').onclick = () => runPipeline();
+
+document.getElementById('btn-clear-log').onclick = () => {
+  Telemetry.clear();
+  logEl.innerHTML = '';
+  Telemetry.log('info', 'log.cleared');
+};
+
+document.getElementById('btn-export-log').onclick = () => {
+  const blob = new Blob([Telemetry.exportAll()], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `telemetry-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  Telemetry.log('ok', 'log.exported', { detail: `${Telemetry.buffer.length} records` });
+};
+
+document.getElementById('btn-gen-prompt').onclick = () => {
+  promptOut.value = buildMasterPrompt(currentFindings, editor.value, iteration);
+  Telemetry.log('info', 'prompt.generated', {
+    detail: `findings=${currentFindings.length} iteration=${iteration}`
+  });
+};
+
+document.getElementById('btn-copy-prompt').onclick = () => {
+  try { navigator.clipboard.writeText(promptOut.value); } catch(e){}
+  Telemetry.log('ok', 'prompt.copied');
+};
+
+document.getElementById('btn-sample').onclick = () => {
+  editor.value = SAMPLE;
+  iteration = 0;
+  Telemetry.log('info', 'sample.loaded');
+  runPipeline();
+};
+
+/* tabs */
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-body').forEach(b => b.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
+  };
+});
+
+/* ------------------------------------------------------------------
+   SAMPLE — a deliberately broken file that exercises all three detectors
+   ------------------------------------------------------------------ */
+const SAMPLE = `import { saveState } from './state.js';
+import { ghost } from './does-not-exist.js';
+
+function loadUser(id) {
+  const user = fetchUserFromAPI(id);
+  window.__APP_STATE__ = { user };
+  localStorage.setItem('user', JSON.stringify(user));
+  saveState(user);
+  return user;
+}
+
+function loadUser(id) {
+  return fetchUserFromAPI(id);
+}
+
+const timer = setInterval(() => {
+  console.log('tick');
+}, 1000);
+`;
+
+/* ------------------------------------------------------------------
+   BOOT
+   ------------------------------------------------------------------ */
+Telemetry.log('info', 'workbench.boot', { detail: 'ready' });
+editor.value = SAMPLE;
+runPipeline();
+
+// expose for console/automation
+window.__WORKBENCH__ = {
+  Telemetry, analyze, applyFix, buildMasterPrompt, runPipeline,
+  get findings(){ return currentFindings; }
+};
+</script>
+</body>
+</html>

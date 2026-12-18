@@ -1,0 +1,11 @@
+model:
+  name_or_path: "Qwen/Qwen2.5-Coder-1.5B-Instruct"   # any causal LM; Betelgeuse's own base is MiniCPM5-2B
+dataset:
+  train_jsonl: "../sft.jsonl"
+  max_seq_len: 4096
+training:
+  output_dir: "./checkpoints/debugger-lora"
+  epochs: 2
+  batch_size: 1
+  grad_accum: 8
+  lr: 8.0e-5
