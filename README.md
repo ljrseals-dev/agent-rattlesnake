@@ -1,4 +1,4 @@
-# Agent Rattle Studio
+# Agent Rattlesnake Studio
 
 Three of your projects combined, plus `anthropics/rattle` as the proof gate.
 
