@@ -10,6 +10,8 @@ Bugs are injected into clean C++ snippets (mutations), so rows are synthetic: th
 format and the discipline, not new programming knowledge. Mix them with real data before use.
 
     python3 sft_export.py --lib library.json --n 300 --out sft.jsonl
+Only books whose license allows training (textlib.TRAIN_OK) can appear in a prompt; a manifest
+next to the output records which, and training/guard.py refuses data without one.
 Output format matches Betelgeuse's trainer: {"prompt": ..., "completion": ...} per line.
 """
 from __future__ import annotations
@@ -59,7 +61,7 @@ def mutate(rng: random.Random) -> str:
     return "\n".join(src)
 
 
-def rows(lib: Library, n: int, seed: int):
+def rows(lib: Library, n: int, seed: int, used: set):
     rng = random.Random(seed); seen = set()
     skills = "(Rattle skills omitted in training rows)"
     for _ in range(n * 6):
@@ -83,7 +85,8 @@ def rows(lib: Library, n: int, seed: int):
         before, after = {(x.rule, x.message) for x in h.analyze(src)}, {(x.rule, x.message) for x in h.analyze(new)}
         if (f.rule, f.message) in after or (after - before):      # verified: cleared, nothing new
             continue
-        hits = lib.search(f"{f.message} {h.RULE_QUERY.get(f.rule, '')}", 3) if lib.passages else []
+        hits = lib.search(f"{f.message} {h.RULE_QUERY.get(f.rule, '')}", 3, train_only=True) if lib.passages else []
+        used.update(p.book for _, p in hits)
         prompt = h.build_prompt(src, fs, 1, 3, skills, render_reference(hits))
         # The rule-based generator never reads the passages, so claiming a citation would teach the
         # model to cite things it did not use. Synthetic rows therefore always say CITES: none.
@@ -97,13 +100,18 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=7); ap.add_argument("--out", type=Path, default=Path("sft.jsonl"))
     a = ap.parse_args()
     lib = Library.load(a.lib) if a.lib else Library()
-    cnt = 0
+    cnt, used = 0, set()
     with a.out.open("w") as fh:
-        for r in rows(lib, a.n, a.seed):
+        for r in rows(lib, a.n, a.seed, used):
             fh.write(json.dumps(r, ensure_ascii=False) + "\n"); cnt += 1
             if cnt >= a.n:
                 break
-    print(f"wrote {cnt} verified rows to {a.out}")
+    man = {"rows": cnt, "seed": a.seed,
+           "books_used": {b: {"license": lib.meta.get(b, {}).get("license", "unknown"), "train_ok": lib.train_ok(b)} for b in sorted(used)},
+           "excluded_retrieval_only": sorted(b for b in lib.books() if not lib.train_ok(b))}
+    a.out.with_suffix(".manifest.json").write_text(json.dumps(man, indent=2))
+    print(f"wrote {cnt} verified rows to {a.out}; passages came from {sorted(used) or 'no book'}; "
+          f"left out (license does not allow training): {man['excluded_retrieval_only'] or 'none'}")
     return 0
 
 

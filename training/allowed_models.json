@@ -1,0 +1,11 @@
+{
+  "_note": "Base models you may fine-tune. 'allowed' means the model card tags the license as permitting this; it is NOT legal advice. Open the LICENSE file in the model repo and confirm before you train or ship.",
+  "allowed": {
+    "Qwen/Qwen2.5-Coder-1.5B-Instruct": {"license": "apache-2.0", "evidence": "Hugging Face model page lists License: apache-2.0 (checked via web, 2026-12-19; cached copy dated Oct 2026)"},
+    "Qwen/Qwen2.5-Coder-7B-Instruct":   {"license": "apache-2.0", "evidence": "Hugging Face model page lists License: apache-2.0 (checked via web, 2026-12-19; cached copy dated Oct 2026)"}
+  },
+  "not_verified": {
+    "openbmb/MiniCPM5-2B": "Betelgeuse's training base. Could not confirm its license from the pages reachable here. Read the model card before use.",
+    "Qwen/Qwen2.5-Coder-3B-Instruct": "Qwen's 3B coder model is reported to carry a different license than the 1.5B/7B ones; not checked here."
+  }
+}

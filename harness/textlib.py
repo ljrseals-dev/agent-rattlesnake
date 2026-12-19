@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -29,6 +30,16 @@ TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".adoc", ".rs", ".rt", ".antt", 
             ".cpp", ".hpp", ".cc", ".js", ".ts", ".java", ".go", ".lean", ".v", ".tex"}
 MAX_CHARS = 1800   # target passage size
 MIN_CHARS = 200    # merge anything smaller into its neighbour
+
+
+# Licenses that allow using a book's text in model-training data. Anything else, including
+# UNKNOWN, is retrieval-only. cc-by-sa and the NC/ND licenses are deliberately NOT here:
+# whether share-alike reaches a trained model is unsettled, and NC/ND forbid it outright.
+TRAIN_OK = {"public-domain", "cc0", "cc-by", "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc"}
+
+
+def norm_license(x: str | None) -> str:
+    return re.sub(r"[\s_]+", "-", (x or "unknown").strip().lower())
 
 
 @dataclass
@@ -55,6 +66,25 @@ class _Strip(html.parser.HTMLParser):
         if not self.skip: self.out.append(d)
 
 
+def load_epub(path: Path) -> str:
+    """EPUB = zip of XHTML in spine order. Headings become Markdown headings; images are dropped."""
+    import posixpath
+    import xml.etree.ElementTree as ET
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        ns = {"c": "urn:oasis:names:tc:opendocument:xmlns:container", "o": "http://www.idpf.org/2007/opf"}
+        opf = ET.fromstring(z.read("META-INF/container.xml")).find(".//c:rootfile", ns).get("full-path")
+        root = ET.fromstring(z.read(opf)); base = posixpath.dirname(opf)
+        manifest = {i.get("id"): i.get("href") for i in root.findall(".//o:manifest/o:item", ns)}
+        order = [manifest[r.get("idref")] for r in root.findall(".//o:spine/o:itemref", ns) if r.get("idref") in manifest]
+        parts = []
+        for href in order:
+            name = posixpath.normpath(posixpath.join(base, urllib.parse.unquote(href.split("#")[0])))
+            if name in z.namelist():
+                st = _Strip(); st.feed(z.read(name).decode("utf-8", "replace")); parts.append("".join(st.out))
+    return "\n\n".join(parts)
+
+
 def load_text(path: Path) -> str:
     ext = path.suffix.lower()
     if ext == ".pdf":
@@ -67,6 +97,8 @@ def load_text(path: Path) -> str:
             return "\n\n".join(p.extract_text() or "" for p in PdfReader(str(path)).pages)
         except ImportError:
             raise SystemExit(f"cannot read {path}: install poppler-utils (pdftotext) or pypdf")
+    if ext == ".epub":
+        return load_epub(path)
     if ext in (".html", ".htm"):
         s = _Strip(); s.feed(path.read_text(errors="replace")); return "".join(s.out)
     if ext in TEXT_EXT or ext == "":
@@ -162,6 +194,7 @@ class Library:
 
     def __init__(self, passages: list[Passage] | None = None) -> None:
         self.passages: list[Passage] = passages or []
+        self.meta: dict[str, dict] = {}
         self._build()
 
     def _build(self) -> None:
@@ -175,8 +208,9 @@ class Library:
                 self.df[t] += 1; self.post[t].append(i)
 
     # -- building
-    def add_book(self, name: str, files: list[Path]) -> int:
+    def add_book(self, name: str, files: list[Path], license: str | None = None, url: str | None = None) -> int:
         self.passages = [p for p in self.passages if p.book != name]
+        self.meta[name] = {"license": norm_license(license), "url": url or ""}
         n = 0
         for f in files:
             ps = chunk(name, f.name, load_text(f))
@@ -190,7 +224,11 @@ class Library:
         return n
 
     # -- querying
-    def search(self, query: str, k: int = 5, book: str | None = None) -> list[tuple[float, Passage]]:
+    def train_ok(self, book: str) -> bool:
+        return self.meta.get(book, {}).get("license", "unknown") in TRAIN_OK
+
+    def search(self, query: str, k: int = 5, book: str | None = None,
+               train_only: bool = False) -> list[tuple[float, Passage]]:
         N = len(self.passages)
         scores: Counter = Counter()
         for t in set(tokens(query)):
@@ -200,7 +238,9 @@ class Library:
             for i in self.post[t]:
                 f = self.tf[i][t]
                 scores[i] += idf * f * (self.K1 + 1) / (f + self.K1 * (1 - self.B + self.B * self.len[i] / self.avg))
-        hits = [(s, self.passages[i]) for i, s in scores.items() if book in (None, self.passages[i].book)]
+        hits = [(s, self.passages[i]) for i, s in scores.items()
+                if book in (None, self.passages[i].book)
+                and (not train_only or self.train_ok(self.passages[i].book))]
         hits.sort(key=lambda x: -x[0])
         return hits[:k]
 
@@ -209,17 +249,25 @@ class Library:
 
     # -- persistence
     def save(self, path: Path) -> None:
-        path.write_text(json.dumps({"version": 1, "passages": [asdict(p) for p in self.passages]}))
+        path.write_text(json.dumps({"version": 2, "meta": self.meta,
+                                    "passages": [asdict(p) for p in self.passages]}))
 
     @classmethod
     def load(cls, path: Path) -> "Library":
         if not path.exists():
             return cls()
         d = json.loads(path.read_text())
-        return cls([Passage(**p) for p in d["passages"]])
+        lib = cls([Passage(**p) for p in d["passages"]])
+        lib.meta = d.get("meta", {})     # version-1 files have no meta: every book reads as UNKNOWN license
+        return lib
 
     def books(self) -> dict[str, int]:
         return dict(Counter(p.book for p in self.passages))
+
+    def report(self) -> str:
+        rows = [f"{b:30} {n:5} passages  license={self.meta.get(b, {}).get('license', 'unknown'):14} "
+                f"{'train-ok' if self.train_ok(b) else 'retrieval-only'}" for b, n in sorted(self.books().items())]
+        return "\n".join(rows) or "(empty library)"
 
 
 def render_reference(hits: list[tuple[float, Passage]], budget: int = 6000) -> str:
@@ -238,19 +286,19 @@ def main() -> int:
     ap.add_argument("cmd", choices=["ingest", "search", "stats"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--lib", type=Path, default=Path("library.json"))
-    ap.add_argument("--name"); ap.add_argument("-k", type=int, default=5)
+    ap.add_argument("--name"); ap.add_argument("-k", type=int, default=5); ap.add_argument("--license")
     a = ap.parse_args()
     lib = Library.load(a.lib)
     if a.cmd == "ingest":
         files = [Path(x) for x in a.args]
         name = a.name or files[0].stem
-        n = lib.add_book(name, files); lib.save(a.lib)
+        n = lib.add_book(name, files, a.license); lib.save(a.lib)
         print(f"ingested {n} passages as book {name!r}; library now {lib.books()}")
     elif a.cmd == "search":
         for s, p in lib.search(" ".join(a.args), a.k, a.name):
             print(f"{s:6.2f}  [{p.id}] {p.source}:{p.line} — {p.heading}\n        {p.text[:160].replace(chr(10), ' ')}")
     else:
-        print(lib.books())
+        print(lib.report())
     return 0
 
 

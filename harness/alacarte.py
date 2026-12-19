@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 import os
 import re
 import shutil
@@ -92,6 +93,7 @@ class Outcome:
     new_src: str = ""
     cites: list[str] = field(default_factory=list)
     gate: str = "n/a"
+    project: str = ""
     problems: list[str] = field(default_factory=list)
     passages: list[str] = field(default_factory=list)
 
@@ -114,7 +116,8 @@ def check_cites(reply: str, shown: set[str]) -> tuple[list[str], list[str]]:
 
 
 def validate(path: Path, src: str, reply: str, shown: set[str], target: h.Finding | None,
-             gate: h.RattleGate, tag: str) -> Outcome:
+             gate: h.RattleGate, tag: str, analyzer=None, project=None, rel: str | None = None) -> Outcome:
+    analyzer = analyzer or h.analyze
     o = Outcome(False, "", passages=sorted(shown))
     if reply.lstrip().startswith(("NEED_EVIDENCE", "ESCALATE")):
         o.summary = reply.strip().split("\n")[0]; return o
@@ -132,13 +135,18 @@ def validate(path: Path, src: str, reply: str, shown: set[str], target: h.Findin
     if bad:
         o.problems.append(f"cites passages that were not provided: {bad}")
     if path.suffix in CPP_EXT:
-        before, after = keyset(h.analyze(src)), keyset(h.analyze(new))
+        before, after = keyset(analyzer(src)), keyset(analyzer(new))
         added = {k: v for k, v in after.items() if v > before.get(k, 0)}
         if added:
             o.problems.append("introduces new findings: " + "; ".join(f"{r}: {m}" for (r, m) in added))
         if target and (target.rule, target.message) in after \
                 and after[(target.rule, target.message)] >= before[(target.rule, target.message)]:
             o.problems.append(f"target finding {target.id} is still present")
+    if project is not None and not o.problems:       # slow: only for patches that passed the cheap checks
+        ok, note = project.verify(rel or path.name, new)
+        o.project = note
+        if not ok:
+            o.problems.append("project check: " + note)
     contract = h.parse_block(reply, "rattle")
     if contract and not contract.startswith("NO_CONTRACT"):
         verdict, detail = gate.check(tag, contract)
@@ -177,9 +185,39 @@ def pick_reply(backend: str, system: str, user: str, offline_fn, client) -> tupl
 
 
 # ---------------------------------------------------------------- commands
+def crypto_system(src: str, fs: list, f: h.Finding, reference: str, name: str) -> str:
+    """bug-tracer's MASTER_PROMPT (verbatim, copyright line included) + an output adapter."""
+    mp = (HERE.parent / "crypto" / "bug-tracer" / "MASTER_PROMPT.md")
+    master = mp.read_text() if mp.exists() else "(MASTER_PROMPT.md not found)"
+    return (f"{master}\n\n---\n## ADAPTER (this harness)\n"
+            "Reply with the four lines VULN/CAUSE/FIX/TEST, then the fix as a ```diff block against the SOURCE below, "
+            "then `CITES: <ids or none>`. Cite only ids that appear in REFERENCE. If the evidence is not in the "
+            "source or REFERENCE, reply `NEED_EVIDENCE: <what>`. The diff must keep every copyright line, add no heap "
+            "allocation, and add or change a test that exposes the defect.\n\n"
+            f"## FINDING\n{f.id} {f.rule} line {f.line}: {f.message}\n    {f.evidence}\n\n"
+            f"## REFERENCE\n{reference}\n\n## SOURCE ({name})\n{h.numbered(src)}\n")
+
+
 def cmd_fix(path: Path, finding_id: str | None, lib: Library, backend: str, repo: Path | None,
-            work: Path, client=None) -> Outcome:
+            work: Path, client=None, profile: str = "default", project=None, rel: str | None = None) -> Outcome:
     src = path.read_text()
+    if profile == "crypto":
+        import crypto_rules
+        analyzer = lambda s: crypto_rules.analyze_crypto(s, str(path))   # noqa: E731
+        fs = analyzer(src)
+        if not fs:
+            return Outcome(True, "no crypto findings (heuristics only: this does not show the code is constant-time)")
+        f = next((x for x in fs if x.id == finding_id), None) if finding_id else fs[0]
+        if f is None:
+            return Outcome(False, f"no finding {finding_id}; have: {', '.join(x.id for x in fs)}")
+        hits = lib.search(f"{f.message} {f.rule} constant time side channel", 4)
+        shown = {p.id for _, p in hits}
+        system = crypto_system(src, fs, f, render_reference(hits), path.name)
+        reply, used = pick_reply(backend, system, f"Repair finding {f.id} only.", None, client)
+        o = validate(path, src, reply, shown, f, h.RattleGate(repo, work), f"fix_{f.id.lower()}",
+                     analyzer=analyzer, project=project, rel=rel)
+        o.summary = f"[{used}] {f.id} {f.rule}: {o.summary}"
+        return o
     if path.suffix not in CPP_EXT:
         return Outcome(False, f"`fix` uses the C++ analyzer; {path.suffix or 'this file'} is not supported. "
                               f"Use `change` for other languages.")
@@ -234,6 +272,8 @@ def show(o: Outcome) -> None:
         print("\ncites:", ", ".join(o.cites))
     if o.gate != "n/a":
         print("rattle gate:", o.gate)
+    if o.project:
+        print("project check:", o.project)
     for p in o.problems:
         print("  problem:", p)
 
@@ -247,10 +287,13 @@ def apply_outcome(path: Path, o: Outcome) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lib", type=Path, default=DEFAULT_LIB)
+    ap.add_argument("--profile", choices=["default", "crypto"], default="default")
+    ap.add_argument("--project", type=Path, help="CMake project root: patches are also built and tested in an isolated copy")
     ap.add_argument("--backend", choices=["claude", "offline", "local"],
                     default="claude" if os.getenv("ANTHROPIC_API_KEY") else "offline")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("ingest"); s.add_argument("book"); s.add_argument("files", nargs="+", type=Path)
+    s = sub.add_parser("ingest"); s.add_argument("book"); s.add_argument("files", nargs="+", type=Path); s.add_argument("--license", help="e.g. cc-by, mit, public-domain; omitted = UNKNOWN (retrieval-only)")
+    s = sub.add_parser("ingest-dir"); s.add_argument("dir", type=Path)
     s = sub.add_parser("search"); s.add_argument("query", nargs="+"); s.add_argument("-k", type=int, default=5)
     s = sub.add_parser("books")
     s = sub.add_parser("fix"); s.add_argument("file", type=Path); s.add_argument("--finding"); s.add_argument("--apply", action="store_true")
@@ -263,15 +306,32 @@ def main(argv=None) -> int:
     work = Path(os.getenv("WORKDIR", ".rattle-work")).resolve()
 
     if a.cmd == "ingest":
-        n = lib.add_book(a.book, a.files); a.lib.parent.mkdir(parents=True, exist_ok=True); lib.save(a.lib)
-        print(f"ingested {n} passages as {a.book!r}; library: {lib.books()}")
+        n = lib.add_book(a.book, a.files, a.license); a.lib.parent.mkdir(parents=True, exist_ok=True); lib.save(a.lib)
+        print(f"ingested {n} passages as {a.book!r} (license={lib.meta[a.book]['license']}); library: {lib.books()}")
+    elif a.cmd == "ingest-dir":
+        lic = json.loads((a.dir / "licenses.json").read_text()) if (a.dir / "licenses.json").exists() else {}
+        total = 0
+        for f in sorted(a.dir.iterdir()):
+            if f.name == "licenses.json" or not f.is_file():
+                continue
+            try:
+                total += lib.add_book(f.stem, [f], lic.get(f.name, {}).get("license"), lic.get(f.name, {}).get("url"))
+            except (SystemExit, Exception) as e:   # one bad file must not stop the batch
+                print(f"  skipped {f.name}: {e}")
+        a.lib.parent.mkdir(parents=True, exist_ok=True); lib.save(a.lib)
+        print(f"ingested {total} passages from {a.dir}\n{lib.report()}")
     elif a.cmd == "books":
-        print(lib.books() or "(empty library — use `ingest`)")
+        print(lib.report())
     elif a.cmd == "search":
         for sc, p in lib.search(" ".join(a.query), a.k):
             print(f"{sc:6.2f} [{p.id}] {p.source}:{p.line} — {p.heading}\n       {p.text[:200].replace(chr(10), ' ')}")
     elif a.cmd == "fix":
-        o = cmd_fix(a.file, a.finding, lib, a.backend, repo, work); show(o)
+        proj = None
+        if a.project:
+            from project_check import ProjectCheck
+            proj = ProjectCheck(a.project)
+        rel = str(a.file.resolve().relative_to(a.project.resolve())) if a.project else None
+        o = cmd_fix(a.file, a.finding, lib, a.backend, repo, work, profile=a.profile, project=proj, rel=rel); show(o)
         if a.apply and o.ok and o.new_src:
             apply_outcome(a.file, o)
         return 0 if o.ok else 1
